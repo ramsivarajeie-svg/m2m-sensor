@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Global M2M Portal</title>
+    
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+
+    <style>
+        :root { --primary: #38bdf8; --bg: #0f172a; --card: #1e293b; --text: #f8fafc; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .container { background: var(--card); padding: 40px; border-radius: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); width: 100%; max-width: 400px; text-align: center; }
+        .hidden { display: none; }
+        h2 { color: var(--primary); margin-top: 0; }
+        input, select { width: 100%; padding: 12px; margin: 10px 0; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: white; box-sizing: border-box; }
+        button { width: 100%; padding: 12px; background: var(--primary); border: none; border-radius: 8px; color: #0f172a; font-weight: bold; cursor: pointer; margin-top: 10px; transition: 0.3s; }
+        button:hover { background: #7dd3fc; transform: translateY(-2px); }
+        .link { color: var(--primary); cursor: pointer; font-size: 0.9em; text-decoration: underline; }
+        #status-bar { margin-top: 20px; padding: 10px; border-radius: 8px; background: #0f172a; font-size: 0.85em; }
+        .green { color: #4ade80; }
+    </style>
+</head>
+<body>
+
+    <div id="login-screen" class="container">
+        <h2>M2M Login</h2>
+        <input type="email" id="login-email" placeholder="Email Address">
+        <input type="password" id="login-pass" placeholder="Password">
+        <button onclick="handleLogin()">Login</button>
+        <p>New user? <span class="link" onclick="showScreen('register-screen')">Create Account</span></p>
+    </div>
+
+    <div id="register-screen" class="container hidden">
+        <h2>Cloud Registry</h2>
+        <input type="text" id="reg-user" placeholder="Full Name">
+        <input type="email" id="reg-email" placeholder="Email Address">
+        <input type="password" id="reg-pass" placeholder="Password (8+ chars)">
+        <input type="password" id="reg-confirm" placeholder="Confirm Password">
+        <button onclick="handleRegister()">Register & Save to Cloud</button>
+        <p><span class="link" onclick="showScreen('login-screen')">Back to Login</span></p>
+    </div>
+
+    <div id="dashboard-screen" class="container hidden">
+        <h2 id="welcome-msg">Welcome</h2>
+        <p style="color: #94a3b8;">Select Target Topic</p>
+        <select id="topic-select">
+            <option value="home">Smart Home Node</option>
+            <option value="office">Smart Office Node</option>
+        </select>
+        <input type="number" id="data-value" placeholder="Enter Sensor Value (0-100)">
+        <button onclick="publishData()">Push to HiveMQ</button>
+        
+        <div id="status-bar">
+            MQTT: <span id="mqtt-status">Connecting...</span><br>
+            Network: <span class="green">WSS Secure Port 8884</span>
+        </div>
+        <p><span class="link" onclick="logout()">Logout / Secure Exit</span></p>
+    </div>
+
+    <script>
+        // --- 1. FIREBASE CONFIGURATION ---
+        // REPLACE THESE WITH YOUR ACTUAL KEYS FROM FIREBASE CONSOLE
+        
+        const firebaseConfig = {
+            apiKey: "AIzaSyDxGu4Bo2iCDkEOk9syG1eqbJ5PRMWpcsI",
+            authDomain: "fir-6d132.firebaseapp.com",
+            databaseURL: "https://fir-6d132-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "fir-6d132",
+            storageBucket: "fir-6d132.firebasestorage.app",
+            messagingSenderId: "230623721677",
+            appId: "1:230623721677:web:52d4e607d2bd85597a9184",
+            measurementId: "G-GN15PPMQRP"
+}       ;
+
+        firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+
+        // --- 2. NAVIGATION LOGIC ---
+        function showScreen(id) {
+            document.querySelectorAll('.container').forEach(el => el.classList.add('hidden'));
+            document.getElementById(id).classList.remove('hidden');
+        }
+
+        // --- 3. AUTHENTICATION LOGIC ---
+        function handleRegister() {
+            const email = document.getElementById('reg-email').value;
+            const pass = document.getElementById('reg-pass').value;
+            const confirm = document.getElementById('reg-confirm').value;
+
+            // Password Validation: 8 chars, 1 Upper, 1 Lower, 1 Num, 1 Special
+            const passRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/;
+
+            if (pass !== confirm) { alert("Passwords do not match!"); return; }
+            if (!passRegex.test(pass)) { 
+                alert("Security Error: Password must have 8 characters, Upper, Lower, Number, and Special Character."); 
+                return; 
+            }
+
+            auth.createUserWithEmailAndPassword(email, pass)
+                .then(() => {
+                    alert("Account Created in Firebase Cloud!");
+                    showScreen('login-screen');
+                })
+                .catch(err => alert(err.message));
+        }
+
+        function handleLogin() {
+            const email = document.getElementById('login-email').value;
+            const pass = document.getElementById('login-pass').value;
+
+            auth.signInWithEmailAndPassword(email, pass)
+                .then(res => {
+                    document.getElementById('welcome-msg').innerText = "Hello, " + (res.user.email.split('@')[0]);
+                    showScreen('dashboard-screen');
+                    initMQTT();
+                })
+                .catch(err => alert(err.message));
+        }
+
+        function logout() {
+            auth.signOut().then(() => {
+                if(client) client.disconnect();
+                showScreen('login-screen');
+            });
+        }
+
+        // --- 4. MQTT M2M LOGIC ---
+        let client;
+        function initMQTT() {
+            const clientId = "web_user_" + Math.random().toString(16).substr(2, 5);
+            // Using Secure WebSockets (8884) for GitHub compatibility
+            client = new Paho.MQTT.Client("broker.hivemq.com", 8884, clientId);
+            
+            client.connect({
+                useSSL: true,
+                onSuccess: () => { 
+                    document.getElementById('mqtt-status').innerText = "Connected ✅";
+                    document.getElementById('mqtt-status').style.color = "#4ade80";
+                },
+                onFailure: (e) => { 
+                    document.getElementById('mqtt-status').innerText = "Network Error ❌";
+                    console.log(e);
+                }
+            });
+        }
+
+        function publishData() {
+            const topicPath = document.getElementById('topic-select').value;
+            const val = document.getElementById('data-value').value;
+            const fullTopic = "m2m/workshop/" + topicPath;
+
+            if (!val) { alert("Input required"); return; }
+
+            const msg = new Paho.MQTT.Message(val);
+            msg.destinationName = fullTopic;
+            
+            if (client && client.isConnected()) {
+                client.send(msg);
+                alert("M2M Data Pushed to: " + fullTopic);
+            } else {
+                alert("MQTT Connection lost. Please refresh.");
+            }
+        }
+    </script>
+</body>
+</html>
